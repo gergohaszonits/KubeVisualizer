@@ -1,0 +1,200 @@
+// Mirrors backend/Models/KubeGraph.cs and backend/Models/NodeData/*.cs.
+// The frontend never inspects raw Kubernetes objects - only this flat shape.
+
+export type KubeNodeType =
+  | 'Namespace'
+  | 'Deployment'
+  | 'ReplicaSet'
+  | 'Pod'
+  | 'Service'
+  | 'Ingress'
+  | 'ConfigMap'
+  | 'Secret'
+  | 'Node'
+  | 'Volume'
+  | 'PersistentVolumeClaim'
+
+export interface KubeGraph {
+  nodes: KubeNode[]
+  edges: KubeEdge[]
+}
+
+export interface KubeNode {
+  id: string
+  type: KubeNodeType
+  name: string
+  data: unknown
+}
+
+export type EdgeRelation = 'owns' | 'selects' | 'routes' | 'references' | 'mounts' | 'scheduled-on'
+
+export interface ServicePortMapping {
+  servicePort: number
+  targetPort: string
+  resolvedContainerPort: number | null
+  containerName: string | null
+  protocol: string
+}
+
+export interface KubeEdge {
+  source: string
+  target: string
+  relation: EdgeRelation
+  data?: { ports: ServicePortMapping[] } | null
+}
+
+export interface ContainerPortInfo {
+  name: string | null
+  containerPort: number
+  protocol: string
+}
+
+export interface ContainerInfo {
+  name: string
+  image: string
+  ready: boolean
+  restartCount: number
+  state: string
+  ports: ContainerPortInfo[]
+}
+
+export interface ConfigReference {
+  kind: 'ConfigMap' | 'Secret'
+  name: string
+  key: string | null
+  via: 'envFrom' | 'env' | 'volume'
+}
+
+export interface VolumeMountInfo {
+  volumeName: string
+  containerName: string
+  mountPath: string
+  readOnly: boolean
+}
+
+export interface ServicePortInfo {
+  name: string | null
+  port: number
+  targetPort: string
+  protocol: string
+  nodePort: number | null
+}
+
+export interface IngressPathInfo {
+  path: string | null
+  pathType: string | null
+  serviceName: string
+  servicePort: string
+}
+
+export interface IngressRuleInfo {
+  host: string | null
+  paths: IngressPathInfo[]
+}
+
+export interface NamespaceNodeData {
+  status: string
+  labels: Record<string, string>
+}
+
+export interface WorkerNodeData {
+  ready: boolean
+  roles: string[]
+  kubeletVersion: string
+  internalIP: string | null
+  osImage: string
+  cpuAllocatable: string | null
+  memoryAllocatable: string | null
+  podsAllocatable: string | null
+  labels: Record<string, string>
+}
+
+export interface DeploymentNodeData {
+  namespace: string
+  desiredReplicas: number
+  readyReplicas: number
+  availableReplicas: number
+  updatedReplicas: number
+  strategy: string
+  selector: Record<string, string>
+  images: string[]
+  latestReplicaSetName: string | null
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface ReplicaSetNodeData {
+  namespace: string
+  desiredReplicas: number
+  readyReplicas: number
+  availableReplicas: number
+  ownerDeployment: string | null
+  labels: Record<string, string>
+}
+
+export interface PodNodeData {
+  namespace: string
+  phase: string
+  podIP: string | null
+  hostIP: string | null
+  nodeName: string | null
+  restartCount: number
+  containers: ContainerInfo[]
+  configReferences: ConfigReference[]
+  volumes: VolumeMountInfo[]
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface ServiceNodeData {
+  namespace: string
+  type: string
+  clusterIP: string | null
+  ports: ServicePortInfo[]
+  selector: Record<string, string>
+  endpointPodIps: string[]
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface IngressNodeData {
+  namespace: string
+  ingressClass: string | null
+  rules: IngressRuleInfo[]
+  loadBalancerIngressIps: string[]
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface ConfigMapNodeData {
+  namespace: string
+  keys: string[]
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface SecretNodeData {
+  namespace: string
+  type: string
+  keys: string[]
+  labels: Record<string, string>
+  annotations: Record<string, string>
+}
+
+export interface VolumeNodeData {
+  namespace: string
+  volumeType: string
+  sourceName: string | null
+  mountedByContainers: string[]
+}
+
+export interface PersistentVolumeClaimNodeData {
+  namespace: string
+  phase: string
+  requestedStorage: string | null
+  capacityStorage: string | null
+  storageClassName: string | null
+  accessModes: string[]
+  boundVolumeName: string | null
+  labels: Record<string, string>
+}

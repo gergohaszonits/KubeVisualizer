@@ -1,0 +1,96 @@
+import { useMemo } from 'react'
+import type { Edge, Node } from 'reactflow'
+import { useGraphStore } from './graphStore'
+import { useUiStore } from './uiStore'
+import type { KubeNodeType } from '@/api/types'
+
+function nodeNamespace(node: Node): string | undefined {
+  const data = node.data as { namespace?: string }
+  return data?.namespace
+}
+
+/** Applies namespace + resource-type filters and highlight-connected dimming as `hidden`/`dimmed` flags. */
+export function useVisibleGraph(): { nodes: Node[]; edges: Edge[] } {
+  const nodes = useGraphStore((s) => s.nodes)
+  const edges = useGraphStore((s) => s.edges)
+  const selectedNodeId = useGraphStore((s) => s.selectedNodeId)
+  const namespaceFilter = useUiStore((s) => s.namespaceFilter)
+  const resourceTypeVisibility = useUiStore((s) => s.resourceTypeVisibility)
+
+  return useMemo(() => {
+    const hiddenIds = new Set<string>()
+
+    for (const node of nodes) {
+      const type = node.type as KubeNodeType
+      if (type === 'Namespace') {
+        if (namespaceFilter !== 'all' && node.id !== `namespace/${namespaceFilter}`) hiddenIds.add(node.id)
+        continue
+      }
+      if (!resourceTypeVisibility[type]) {
+        hiddenIds.add(node.id)
+        continue
+      }
+      if (type !== 'Node' && namespaceFilter !== 'all' && nodeNamespace(node) !== namespaceFilter) {
+        hiddenIds.add(node.id)
+      }
+    }
+
+    // Under a namespace filter, only keep cluster nodes that host a still-visible pod.
+    if (namespaceFilter !== 'all') {
+      const usedNodes = new Set<string>()
+      for (const e of edges) {
+        if (e.data?.relation === 'scheduled-on' && !hiddenIds.has(e.source)) usedNodes.add(e.target)
+      }
+      for (const node of nodes) {
+        if (node.type === 'Node' && !usedNodes.has(node.id)) hiddenIds.add(node.id)
+      }
+    }
+
+    // When an "owns" chain node (ReplicaSet) is filtered out, bridge a synthetic
+    // edge across it so Deployment -> Pod stays visually connected.
+    const bridgeEdges: Edge[] = []
+    for (const hiddenId of hiddenIds) {
+      const incoming = edges.filter((e) => e.target === hiddenId && e.data?.relation === 'owns' && !hiddenIds.has(e.source))
+      const outgoing = edges.filter((e) => e.source === hiddenId && e.data?.relation === 'owns' && !hiddenIds.has(e.target))
+      if (incoming.length === 0 || outgoing.length === 0) continue
+      for (const inEdge of incoming) {
+        for (const outEdge of outgoing) {
+          bridgeEdges.push({
+            ...outEdge,
+            id: `bridge:${inEdge.source}->${outEdge.target}`,
+            source: inEdge.source,
+            target: outEdge.target,
+            style: { ...outEdge.style, opacity: 0.7 },
+          })
+        }
+      }
+    }
+
+    // Connected-neighborhood highlight: one hop from the selected node.
+    let connected: Set<string> | null = null
+    if (selectedNodeId) {
+      connected = new Set([selectedNodeId])
+      for (const edge of [...edges, ...bridgeEdges]) {
+        if (edge.source === selectedNodeId) connected.add(edge.target)
+        if (edge.target === selectedNodeId) connected.add(edge.source)
+      }
+    }
+
+    const visibleNodes = nodes.map((node) => {
+      const dimmed = connected ? !connected.has(node.id) : false
+      return {
+        ...node,
+        hidden: hiddenIds.has(node.id),
+        data: { ...node.data, dimmed },
+      }
+    })
+
+    const visibleEdges = [...edges, ...bridgeEdges].map((edge) => {
+      const hidden = hiddenIds.has(edge.source) || hiddenIds.has(edge.target)
+      const dimmed = connected ? !(connected.has(edge.source) && connected.has(edge.target)) : false
+      return { ...edge, hidden, style: { ...edge.style, opacity: dimmed ? 0.15 : (edge.style?.opacity ?? 1) } }
+    })
+
+    return { nodes: visibleNodes, edges: visibleEdges }
+  }, [nodes, edges, selectedNodeId, namespaceFilter, resourceTypeVisibility])
+}

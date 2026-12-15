@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-visualizer
+  namespace: default
+  labels:
+    app: kube-visualizer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kube-visualizer
+  template:
+    metadata:
+      labels:
+        app: kube-visualizer
+    spec:
+      serviceAccountName: kube-visualizer
+      containers:
+        - name: kube-visualizer
+          image: kube-visualizer:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

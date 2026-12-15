@@ -1,0 +1,66 @@
+import ReactFlow, { Background, Controls, MiniMap, ReactFlowProvider } from 'reactflow'
+import 'reactflow/dist/style.css'
+import { useGraphStore } from '@/graph/graphStore'
+import { useClusterGraph } from '@/graph/useClusterGraph'
+import { useVisibleGraph } from '@/graph/filters'
+import { nodeTypes } from '@/nodes'
+import { RESOURCE_META } from '@/nodes/resourceMeta'
+import { DetailsPanel } from '@/panels/DetailsPanel'
+import { Toolbar } from '@/components/Toolbar'
+
+function GraphCanvas() {
+  const { loaded, error, refresh } = useClusterGraph()
+  const { nodes, edges } = useVisibleGraph()
+  const onNodesChange = useGraphStore((s) => s.onNodesChange)
+  const onEdgesChange = useGraphStore((s) => s.onEdgesChange)
+  const onNodeDragStop = useGraphStore((s) => s.onNodeDragStop)
+  const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId)
+
+  return (
+    <div className="relative h-screen w-screen bg-background text-foreground">
+      {error && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center text-sm text-destructive">
+          Failed to load cluster: {error}
+        </div>
+      )}
+      {!loaded && !error && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center text-sm text-muted-foreground">
+          Loading cluster...
+        </div>
+      )}
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onNodeDragStop={(_, node) => onNodeDragStop(node.id)}
+        onNodeClick={(_, node) => setSelectedNodeId(node.id)}
+        onPaneClick={() => setSelectedNodeId(null)}
+        fitView
+        minZoom={0.05}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background gap={24} color="var(--color-border)" />
+        <Controls className="!border !border-border !bg-card !shadow-lg [&>button]:!border-border [&>button]:!bg-card [&>button]:!text-foreground" />
+        <MiniMap
+          pannable
+          zoomable
+          className="!border !border-border !bg-card"
+          maskColor="color-mix(in oklch, var(--color-background) 70%, transparent)"
+          nodeColor={(n) => RESOURCE_META[n.type as keyof typeof RESOURCE_META]?.accent ?? '#888'}
+        />
+      </ReactFlow>
+      <Toolbar onRefresh={refresh} />
+      <DetailsPanel />
+    </div>
+  )
+}
+
+export default function App() {
+  return (
+    <ReactFlowProvider>
+      <GraphCanvas />
+    </ReactFlowProvider>
+  )
+}

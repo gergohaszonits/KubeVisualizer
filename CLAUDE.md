@@ -1,0 +1,155 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+KubeVisualizer connects to a live Kubernetes cluster and renders its resources and
+their relationships as an interactive React Flow graph, with live updates as the
+cluster changes. It's an internal learning/showcase tool: **simple and fast over
+enterprise-grade**. No auth, no database, no persistence — the cluster itself is the
+source of truth. Don't introduce patterns (repositories, CQRS, DI-heavy abstractions,
+Redux, etc.) that this deliberately avoided.
+
+## Commands
+
+Run from the repo root unless noted.
+
+```bash
+# Start everything (installs frontend deps on first run, starts backend + frontend,
+# opens the browser). Runs in the foreground; Ctrl+C stops all three processes.
+./start.ps1          # Windows/PowerShell
+npm install && npm run dev   # any shell, equivalent
+
+# Backend only
+cd backend && dotnet run                 # http://localhost:5080
+cd backend && dotnet build
+
+# Frontend only
+cd frontend && npm run dev               # http://localhost:5173, proxies /api and /hubs to :5080
+cd frontend && npm run lint              # eslint .
+cd frontend && npx tsc --noEmit -p tsconfig.app.json   # type-check without building
+
+# Production build (frontend static assets published into backend's wwwroot happens
+# only via the Dockerfile; this script just builds each half separately)
+npm run build
+
+# Docker (multi-stage: builds frontend, then backend serves it as static files)
+docker build -t kube-visualizer:latest .
+```
+
+There is no test suite in this repo (no xUnit/Jest/Vitest configured) — verification
+is done by running the app against a real cluster (see README's fixture at
+`fixtures/sample-app.yaml`) rather than automated tests.
+
+**Kubeconfig**: the backend needs a working `kubectl` context locally (uses
+`~/.kube/config` / `$KUBECONFIG`, whatever `kubectl config current-context` points
+at) or, when running in-cluster, the standard ServiceAccount environment.
+
+## Architecture
+
+### The core contract
+
+The backend does 100% of the Kubernetes-domain translation; the frontend only ever
+sees this flat shape (defined in `backend/Models/KubeGraph.cs`, mirrored in
+`frontend/src/api/types.ts`):
+
+```csharp
+public record KubeGraph(IReadOnlyList<KubeNode> Nodes, IReadOnlyList<KubeEdge> Edges);
+public record KubeNode(string Id, string Type, string Name, object Data);
+public record KubeEdge(string Source, string Target, string Relation, object? Data = null);
+```
+
+`Type` is one of `Namespace`/`Deployment`/`ReplicaSet`/`Pod`/`Service`/`Ingress`/
+`ConfigMap`/`Secret`/`Node`/`Volume` and selects both the frontend's React Flow node
+component and which typed record in `backend/Models/NodeData/` fills `Data`. `Id` is
+a stable, human-readable key (`{kind}/{namespace}/{name}`, or `{kind}/{name}` for
+cluster-scoped kinds), built by `Graph/IdBuilder.cs` — **not** the k8s UID, because
+the UID changes across pod recreation but the frontend cares about logical identity
+across graph rebuilds. `Relation` on an edge is one of `owns`/`selects`/`routes`/
+`references`/`mounts`/`scheduled-on`.
+
+### Backend pipeline (`backend/`)
+
+1. `Kubernetes/KubeClientFactory.cs` picks in-cluster vs. kubeconfig via
+   `KubernetesClientConfiguration.IsInCluster()`.
+2. `Kubernetes/ClusterWatchService.cs` (a `BackgroundService`) lists all 9 resource
+   kinds into `Graph/ClusterSnapshot.cs` (an in-memory `ConcurrentDictionary` per
+   kind, keyed by UID — the only mutable state in the backend), then starts one
+   watch loop per kind using the client's `WatchList*ForAllNamespacesAsync` APIs
+   (not the older `WatchAsync` extension — that one's obsolete). Each watch event
+   updates the snapshot and signals a bounded `Channel<bool>`.
+3. A debounce consumer loop drains that channel (coalescing rapid-fire changes over
+   ~500ms — e.g. a 5-replica scale-up), rebuilds the **whole** graph via
+   `Graph/GraphBuilder.cs` (cheap enough to always fully rebuild rather than
+   incrementally patch), diffs it against the previous graph with
+   `Graph/GraphDiff.cs`, and pushes only the delta over SignalR.
+   - `GraphDiff` deliberately does **not** use C# record `==` for change detection:
+     `KubeNode`/`KubeEdge`'s `Data` records contain `List<>`/`Dictionary<>` fields
+     rebuilt fresh via LINQ on every `GraphBuilder.Build()` call, so record equality
+     (reference equality on those nested collections) would treat every node as
+     "changed" on every tick. It compares `JsonSerializer.Serialize()` output instead.
+4. `Graph/RelationshipResolver.cs` holds the pure matching logic (owner-reference
+   lookup, label-selector matching, config/secret/volume reference scanning, named
+   `targetPort` resolution against container ports) that `GraphBuilder` calls into
+   when constructing edges.
+5. `Graph/GraphCache.cs` holds the latest built graph so REST reads
+   (`Endpoints/ClusterEndpoints.cs`) never rebuild or touch the k8s API — except
+   `GET /api/resources/secret/{ns}/{name}/reveal`, the **only** endpoint that reads
+   live from the cluster and returns decoded Secret values, called solely by the
+   UI's explicit per-key reveal button. Secret values never appear anywhere else
+   (not in `SecretNodeData`, not in the graph payload).
+6. `Hubs/ClusterHub.cs` is a read-only push channel (`GraphSnapshot` on connect,
+   then `NodesUpserted`/`NodesRemoved`/`EdgesUpserted`/`EdgesRemoved`) — no
+   client-to-server hub methods exist.
+
+### Frontend pipeline (`frontend/src/`)
+
+1. `graph/useClusterGraph.ts` seeds the graph via REST (`api/client.ts`) on mount,
+   then opens the SignalR connection (`api/signalr.ts`) which drives the same store
+   actions for live deltas. A fresh SignalR connection always gets a full
+   `GraphSnapshot` on connect, which doubles as the reconnect safety net.
+2. `graph/graphStore.ts` (zustand) is the single source of truth: it keeps the raw
+   `KubeNode`/`KubeEdge` maps *and* the derived React Flow `nodes`/`edges`. Any
+   mutation (`loadGraph`/`upsertNodes`/`removeNodes`/`upsertEdges`/`removeEdges`)
+   re-derives the flow nodes via `graph/mapKubeGraph.ts` (assigns each node a
+   `parentId` of its namespace's group node, from `data.namespace`) and re-runs
+   `graph/layout.ts`.
+3. `graph/layout.ts` is a two-level dagre layout: each namespace's members are laid
+   out independently (`rankdir: 'LR'`, following ownership/reference direction),
+   namespace boxes are then packed into rows, and cluster-scoped `Node` resources go
+   in their own lane below. Node height is *estimated* per type from its data
+   (container count, port count, etc.) since dagre needs a size up front and doesn't
+   measure real DOM — if a node component's content grows, bump its estimate here or
+   cards will visually overlap. A node's position is preserved across relayouts once
+   the user has dragged it (tracked in `hasManualPosition`), and is otherwise
+   recomputed on every structural change.
+4. `graph/filters.ts` (`useVisibleGraph`) derives `hidden`/`dimmed` flags from the
+   namespace/resource-type filters (`graph/uiStore.ts`) and from a selected node's
+   one-hop neighborhood, without touching the underlying store. It also **bridges**
+   edges across a filtered-out intermediate node (e.g. when ReplicaSets are hidden —
+   their default state — it synthesizes a direct Deployment→Pod edge) so hiding a
+   resource type never visually disconnects the graph.
+5. `nodes/` has one custom React Flow component per resource type plus a shared
+   `NodeShell`; `nodes/index.ts`'s `nodeTypes` map and `nodes/resourceMeta.tsx`'s
+   icon/color table are keyed by the same `KubeNode.Type` strings as the backend.
+   `panels/` mirrors this 1:1 for the details panel (`DetailsPanel.tsx` switches on
+   type). Adding a resource kind means touching both backend `NodeData` + `Endpoints`
+   and both the matching `nodes/*Node.tsx` + `panels/*Details.tsx` on the frontend.
+
+### Path aliases & dev proxy
+
+Frontend uses `@/*` → `src/*` (see `tsconfig.app.json` and `vite.config.ts`).
+`vite.config.ts` proxies `/api` and `/hubs` (ws) to `http://localhost:5080` in dev, so
+the frontend never needs CORS config against the backend locally — `Program.cs` only
+enables CORS when `IsDevelopment()`.
+
+### UI library note
+
+shadcn/ui components in `components/ui/` are generated on **Base UI**
+(`@base-ui/react`), not Radix — its composition rules are stricter than Radix's in a
+couple of places that have already bitten this repo: `CommandDialog`'s children must
+be wrapped in a `<Command>` root (cmdk's `Input`/`List` need that context), and any
+`DropdownMenuCheckboxItem`/`DropdownMenuLabel` must live inside a `<DropdownMenuGroup>`
+— omitting either throws at runtime, not at compile time, so exercise new menu/command
+UI in a browser (e.g. via Playwright), not just `tsc`.

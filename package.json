@@ -1,0 +1,19 @@
+{
+  "name": "kube-visualizer",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Interactive Kubernetes architecture visualizer - dev orchestration only, no app code lives here.",
+  "scripts": {
+    "install:frontend": "npm install --prefix frontend",
+    "dev": "npm run install:frontend && concurrently -n backend,frontend,browser -c blue,green,magenta --kill-others-on-fail \"npm:dev:backend\" \"npm:dev:frontend\" \"npm:dev:open\"",
+    "dev:backend": "dotnet run --project backend --urls http://localhost:5080",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "dev:open": "wait-on http://localhost:5173 && open-cli http://localhost:5173",
+    "build": "npm run build --prefix frontend && dotnet publish backend -c Release -o backend/bin/publish"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "open-cli": "^8.0.0",
+    "wait-on": "^8.0.1"
+  }
+}

@@ -1,0 +1,68 @@
+import { X } from 'lucide-react'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { useGraphStore } from '@/graph/graphStore'
+import { RESOURCE_META } from '@/nodes/resourceMeta'
+import type { KubeNodeType } from '@/api/types'
+import { NamespaceDetails } from './NamespaceDetails'
+import { DeploymentDetails } from './DeploymentDetails'
+import { ReplicaSetDetails } from './ReplicaSetDetails'
+import { PodDetails } from './PodDetails'
+import { ServiceDetails } from './ServiceDetails'
+import { IngressDetails } from './IngressDetails'
+import { ConfigMapDetails } from './ConfigMapDetails'
+import { SecretDetails } from './SecretDetails'
+import { WorkerNodeDetails } from './WorkerNodeDetails'
+import { VolumeDetails } from './VolumeDetails'
+import { PersistentVolumeClaimDetails } from './PersistentVolumeClaimDetails'
+
+const DETAIL_COMPONENTS: Record<KubeNodeType, React.ComponentType<{ data: unknown; id: string }>> = {
+  Namespace: NamespaceDetails,
+  Deployment: DeploymentDetails,
+  ReplicaSet: ReplicaSetDetails,
+  Pod: PodDetails,
+  Service: ServiceDetails,
+  Ingress: IngressDetails,
+  ConfigMap: ConfigMapDetails,
+  Secret: SecretDetails,
+  Node: WorkerNodeDetails,
+  Volume: VolumeDetails,
+  PersistentVolumeClaim: PersistentVolumeClaimDetails,
+}
+
+export function DetailsPanel() {
+  const selectedNodeId = useGraphStore((s) => s.selectedNodeId)
+  const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId)
+  const node = useGraphStore((s) => s.nodes.find((n) => n.id === s.selectedNodeId))
+
+  if (!selectedNodeId || !node) return null
+
+  const kubeType = node.type as KubeNodeType
+  const meta = RESOURCE_META[kubeType]
+  const Detail = DETAIL_COMPONENTS[kubeType]
+
+  return (
+    <div className="absolute right-3 top-3 bottom-3 z-20 flex w-[340px] flex-col overflow-hidden rounded-xl border border-border bg-card/95 shadow-2xl backdrop-blur-sm">
+      <div
+        className="flex items-center gap-2 border-b border-border px-4 py-3"
+        style={{ background: `color-mix(in oklch, ${meta.accent} 12%, transparent)` }}
+      >
+        <meta.icon size={16} strokeWidth={2.25} style={{ color: meta.accent }} />
+        <div className="min-w-0 flex-1">
+          <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{meta.label}</div>
+          <div className="truncate text-sm font-semibold text-foreground">{node.data.label}</div>
+        </div>
+        <button
+          onClick={() => setSelectedNodeId(null)}
+          className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <X size={16} />
+        </button>
+      </div>
+      <ScrollArea className="flex-1">
+        <div className="p-4">
+          <Detail data={node.data} id={node.id} />
+        </div>
+      </ScrollArea>
+    </div>
+  )
+}

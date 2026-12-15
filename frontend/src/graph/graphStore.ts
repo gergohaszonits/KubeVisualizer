@@ -1,0 +1,118 @@
+import type { Edge, EdgeChange, Node, NodeChange } from 'reactflow'
+import { applyEdgeChanges, applyNodeChanges } from 'reactflow'
+import { create } from 'zustand'
+import type { KubeEdge, KubeGraph, KubeNode } from '@/api/types'
+import { layoutGraph } from './layout'
+import { mapKubeGraph } from './mapKubeGraph'
+
+function edgeKey(e: { source: string; target: string; relation: string }) {
+  return `${e.source}->${e.target}:${e.relation}`
+}
+
+interface GraphState {
+  kubeNodes: Map<string, KubeNode>
+  kubeEdges: Map<string, KubeEdge>
+  nodes: Node[]
+  edges: Edge[]
+  selectedNodeId: string | null
+  hasManualPosition: Set<string>
+  loaded: boolean
+
+  onNodesChange: (changes: NodeChange[]) => void
+  onEdgesChange: (changes: EdgeChange[]) => void
+  onNodeDragStop: (id: string) => void
+  setSelectedNodeId: (id: string | null) => void
+
+  loadGraph: (graph: KubeGraph) => void
+  upsertNodes: (nodes: KubeNode[]) => void
+  removeNodes: (ids: string[]) => void
+  upsertEdges: (edges: KubeEdge[]) => void
+  removeEdges: (keys: { source: string; target: string; relation: string }[]) => void
+}
+
+export const useGraphStore = create<GraphState>((set, get) => {
+  function rebuildFlow() {
+    const { kubeNodes, kubeEdges } = get()
+    const graph: KubeGraph = { nodes: [...kubeNodes.values()], edges: [...kubeEdges.values()] }
+    const { nodes, edges } = mapKubeGraph(graph)
+    const { positions, namespaceSizes } = layoutGraph(nodes, edges)
+    const manual = get().hasManualPosition
+    const previous = new Map(get().nodes.map((n) => [n.id, n]))
+
+    const positioned = nodes.map((node) => {
+      if (manual.has(node.id) && previous.has(node.id)) {
+        return { ...node, position: previous.get(node.id)!.position }
+      }
+      const pos = positions.get(node.id) ?? { x: 0, y: 0 }
+      const size = namespaceSizes.get(node.id)
+      return {
+        ...node,
+        position: pos,
+        ...(size ? { style: { width: size.width, height: size.height } } : {}),
+      }
+    })
+
+    set({ nodes: positioned, edges, loaded: true })
+  }
+
+  return {
+    kubeNodes: new Map(),
+    kubeEdges: new Map(),
+    nodes: [],
+    edges: [],
+    selectedNodeId: null,
+    hasManualPosition: new Set(),
+    loaded: false,
+
+    onNodesChange: (changes) => set({ nodes: applyNodeChanges(changes, get().nodes) }),
+    onEdgesChange: (changes) => set({ edges: applyEdgeChanges(changes, get().edges) }),
+
+    onNodeDragStop: (id) => {
+      const next = new Set(get().hasManualPosition)
+      next.add(id)
+      set({ hasManualPosition: next })
+    },
+
+    setSelectedNodeId: (id) => set({ selectedNodeId: id }),
+
+    loadGraph: (graph) => {
+      set({
+        kubeNodes: new Map(graph.nodes.map((n) => [n.id, n])),
+        kubeEdges: new Map(graph.edges.map((e) => [edgeKey(e), e])),
+      })
+      rebuildFlow()
+    },
+
+    upsertNodes: (upserted) => {
+      const next = new Map(get().kubeNodes)
+      for (const n of upserted) next.set(n.id, n)
+      set({ kubeNodes: next })
+      rebuildFlow()
+    },
+
+    removeNodes: (ids) => {
+      const next = new Map(get().kubeNodes)
+      const manual = new Set(get().hasManualPosition)
+      for (const id of ids) {
+        next.delete(id)
+        manual.delete(id)
+      }
+      set({ kubeNodes: next, hasManualPosition: manual })
+      rebuildFlow()
+    },
+
+    upsertEdges: (upserted) => {
+      const next = new Map(get().kubeEdges)
+      for (const e of upserted) next.set(edgeKey(e), e)
+      set({ kubeEdges: next })
+      rebuildFlow()
+    },
+
+    removeEdges: (keys) => {
+      const next = new Map(get().kubeEdges)
+      for (const k of keys) next.delete(edgeKey(k))
+      set({ kubeEdges: next })
+      rebuildFlow()
+    },
+  }
+})
