@@ -33,7 +33,7 @@ graph:
 ```csharp
 public record KubeGraph(IReadOnlyList<KubeNode> Nodes, IReadOnlyList<KubeEdge> Edges);
 public record KubeNode(string Id, string Type, string Name, object Data);
-public record KubeEdge(string Source, string Target, string Relation);
+public record KubeEdge(string Source, string Target, string Relation, object? Data = null);
 ```
 
 - `backend/` - ASP.NET Core (net9.0), minimal APIs + SignalR. See `Kubernetes/` (cluster
@@ -54,6 +54,17 @@ public record KubeEdge(string Source, string Target, string Relation);
 - A working `kubectl` pointed at the cluster you want to visualize (`kubectl get pods`
   should work) - the backend uses the exact same kubeconfig.
 
+## Quick start
+
+```bash
+git clone <this-repo-url> KubeVisualizer
+cd KubeVisualizer
+kubectl get pods          # sanity check: your current kubectl context works
+npm install && npm run dev  # or ./start.ps1 on Windows
+```
+
+Your browser opens at `http://localhost:5173`. Details below.
+
 ## Running locally
 
 From the repo root, on Windows/PowerShell:
@@ -73,6 +84,26 @@ Either way: this installs dependencies on first run, starts the backend (`dotnet
 on `http://localhost:5080`) and the frontend (Vite, on `http://localhost:5173`)
 together, and opens your browser to `http://localhost:5173` once it's ready.
 Ctrl+C stops everything.
+
+### Pointing at a different cluster (`start.ps1` only)
+
+To use a specific kubeconfig file instead of your default one (for example a
+cluster's `admin.conf`) without changing your `kubectl` context:
+
+```powershell
+./start.ps1 --admin C:\path\to\admin.conf
+```
+
+If that kubeconfig's API server address isn't reachable from your machine (e.g. it
+contains an internal IP), override just the host. The port and scheme are kept:
+
+```powershell
+./start.ps1 --admin .\admin.conf --remote k8s.example.com
+```
+
+`--remote` disables TLS certificate verification, because `admin.conf`
+certificates rarely list the external name/IP. Run `./start.ps1 --help` for all
+options. **Never commit a kubeconfig.** `admin.conf` is already in `.gitignore`.
 
 Want something to look at right away? Apply the sample fixture to your cluster:
 
